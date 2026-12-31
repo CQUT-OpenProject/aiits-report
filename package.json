@@ -1,0 +1,45 @@
+{
+  "name": "oneclick-aiits",
+  "version": "0.2.0",
+  "private": true,
+  "description": "重庆理工大学「知行·AI智轨平台」走读生每日自主报备脚本",
+  "bin": {
+    "oneclick-aiits": "./dist/oneclick-aiits.mjs"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vpx src/cli.ts",
+    "check": "vp check",
+    "check:fix": "vp check --fix",
+    "fmt": "vp fmt",
+    "lint": "vp lint",
+    "build": "vp pack",
+    "probe": "vpx src/cli.ts --probe",
+    "bootstrap-cookies": "vpx src/cli.ts --bootstrap-cookies",
+    "login": "vpx src/cli.ts --login-only",
+    "report": "vpx src/cli.ts",
+    "report:dry": "vpx src/cli.ts --dry-run"
+  },
+  "dependencies": {
+    "@cqut-openproject/cas-sdk": "github:CQUT-OpenProject/CAS-SDK#v2.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+    "vite-plus": "1.12.0"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.31.0",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": ">=22.24.0 <24 || >=24.24.0"
+  }
+}

@@ -1,0 +1,171 @@
+name: AIITS Report
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 运行模式（默认 report 一键报备）
+        required: true
+        default: report
+        type: choice
+        options:
+          - report
+          - dry-run
+          - probe
+      location:
+        description: 报备位置（仅 mode=report 时生效）
+        required: false
+        default: 在寝
+        type: choice
+        options:
+          - 在寝
+          - 在校不在寝
+          - 离校
+      remark:
+        description: 补充说明（可选）
+        required: false
+        default: ""
+        type: string
+  # 建议在 Private 仓库中配置好 Secrets 后，再取消注释启用定时报备
+  # schedule:
+  #   - cron: "0 14 * * *" # UTC 14:00 = 北京时间 22:00
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aiits-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TZ: Asia/Shanghai
+      CQUT_ACCOUNT: ${{ secrets.CQUT_ACCOUNT }}
+      CQUT_PASSWORD: ${{ secrets.CQUT_PASSWORD }}
+      REPORT_LOCATION: ${{ inputs.location || vars.REPORT_LOCATION || '在寝' }}
+      REPORT_REMARK: ${{ inputs.remark || vars.REPORT_REMARK || '' }}
+      RUN_MODE: ${{ inputs.mode || 'report' }}
+
+    steps:
+      - name: Validate credentials
+        if: ${{ env.RUN_MODE != 'probe' }}
+        run: |
+          if [ -z "$CQUT_ACCOUNT" ] || [ -z "$CQUT_PASSWORD" ]; then
+            echo "::error::缺少凭据：请在 Settings → Secrets and variables → Actions 中配置 CQUT_ACCOUNT 和 CQUT_PASSWORD"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.31.0"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Verify Chrome availability
+        run: |
+          if command -v google-chrome >/dev/null 2>&1; then
+            echo "Chrome: $(google-chrome --version)"
+          elif command -v chromium >/dev/null 2>&1; then
+            echo "Chromium: $(chromium --version)"
+          elif command -v chromium-browser >/dev/null 2>&1; then
+            echo "Chromium: $(chromium-browser --version)"
+          else
+            echo "::error::未在 runner 中找到 Chrome / Chromium"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build CLI bundle
+        run: pnpm build
+
+      - name: Run oneclick-aiits
+        id: run
+        run: |
+          set -euo pipefail
+
+          case "$RUN_MODE" in
+            probe)
+              echo "→ 无凭据探测 WAF 并尝试无头 Chrome 刷新 Cookie..."
+              node dist/oneclick-aiits.mjs --bootstrap-cookies --json > /tmp/boot.json
+              node -e '
+                const r = require("fs").readFileSync("/tmp/boot.json", "utf8");
+                const j = JSON.parse(r);
+                console.log(`bootstrap ok=${j.ok} browser=${j.browser} cookies=${(j.cookieNames||[]).length}`);
+              '
+              node dist/oneclick-aiits.mjs --probe --json > /tmp/result.json
+              node -e '
+                const j = JSON.parse(require("fs").readFileSync("/tmp/result.json", "utf8"));
+                console.log(`probe ok=${j.ok} status=${j.status} wafBlocked=${j.wafBlocked}`);
+              '
+              {
+                echo "### AIITS 探测结果"
+                node -e '
+                  const j = JSON.parse(require("fs").readFileSync("/tmp/result.json", "utf8"));
+                  console.log(`- 状态：${j.ok ? "✅ 正常" : "❌ 异常"} (HTTP ${j.status}, WAF=${j.wafBlocked})`);
+                '
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+
+            dry-run)
+              # CLI 遇 WAF 挑战会自动拉起无头 Chrome 刷新 Cookie
+              node dist/oneclick-aiits.mjs --dry-run --json > /tmp/result.json
+              node -e '
+                const j = JSON.parse(require("fs").readFileSync("/tmp/result.json", "utf8"));
+                console.log(`ok=${j.ok} mode=${j.mode} current=${j.currentLocation ?? "?"} target=${j.targetLocation ?? "?"}`);
+              '
+              {
+                echo "### AIITS 预检结果 (dry-run)"
+                node -e '
+                  const j = JSON.parse(require("fs").readFileSync("/tmp/result.json", "utf8"));
+                  console.log(`- 结果：${j.ok ? "✅ 成功" : "❌ 失败"}`);
+                  console.log(`- 当前状态：${j.currentLocation ?? "未知"}`);
+                  console.log(`- 目标位置：${j.targetLocation ?? "未知"}`);
+                '
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+
+            report)
+              ARGS=(--location "$REPORT_LOCATION" --json)
+              if [ -n "$REPORT_REMARK" ]; then
+                ARGS+=(--remark "$REPORT_REMARK")
+              fi
+              # CLI 遇 WAF 挑战会自动拉起无头 Chrome 刷新 Cookie 并校验报备后状态
+              node dist/oneclick-aiits.mjs "${ARGS[@]}" > /tmp/result.json
+              node -e '
+                const j = JSON.parse(require("fs").readFileSync("/tmp/result.json", "utf8"));
+                console.log(`ok=${j.ok} location=${j.location} before=${j.beforeStatus} new=${j.newStatus} verified=${j.verifiedStatus}`);
+              '
+              {
+                echo "### AIITS 一键报备结果"
+                node -e '
+                  const j = JSON.parse(require("fs").readFileSync("/tmp/result.json", "utf8"));
+                  console.log(`- 结果：${j.ok ? "✅ 报备成功" : "❌ 报备失败"}`);
+                  console.log(`- 目标位置：${j.location}`);
+                  console.log(`- 状态变更：${j.beforeStatus} → ${j.newStatus}（校验：${j.verifiedStatus}）`);
+                  console.log(`- 时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`);
+                '
+              } >> "$GITHUB_STEP_SUMMARY"
+              ;;
+
+            *)
+              echo "::error::未知 mode: $RUN_MODE"
+              exit 1
+              ;;
+          esac
+
+      - name: Cleanup temp files
+        if: always()
+        run: rm -f /tmp/boot.json /tmp/result.json .cookies.json .session.json
